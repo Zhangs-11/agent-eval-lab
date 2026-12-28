@@ -235,3 +235,96 @@ def _runs_section(comp: Comparison) -> str:
         "<th>Repeats (Consec)</th><th>Duration</th><th>Tokens</th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div></div>"
     )
+
+
+def render_html(comp: Comparison) -> str:
+    a, b, p = comp.a, comp.b, comp.paired
+    kpis = "".join([
+        _kpi_card(
+            "Completion Rate",
+            _fmt_pct(a.completion_rate),
+            _fmt_pct(b.completion_rate),
+            _delta_pill(a.completion_rate, b.completion_rate, True, True),
+            f"Judged A: {a.passed_runs}/{a.judged_runs} · B: {b.passed_runs}/{b.judged_runs}",
+        ),
+        _kpi_card(
+            "Tool Failure Rate",
+            _fmt_pct(a.tool_fail_rate),
+            _fmt_pct(b.tool_fail_rate),
+            _delta_pill(a.tool_fail_rate, b.tool_fail_rate, False, True),
+            f"Failed A: {a.failed_tools}/{a.total_tools} · B: {b.failed_tools}/{b.total_tools}",
+        ),
+        _kpi_card(
+            "Tool Repeat Rate",
+            _fmt_pct(a.repeat_rate),
+            _fmt_pct(b.repeat_rate),
+            _delta_pill(a.repeat_rate, b.repeat_rate, False, True),
+            f"Consec A: {a.consecutive_repeats} · B: {b.consecutive_repeats}",
+        ),
+        _kpi_card(
+            "Median Duration",
+            _fmt_dur(a.median_duration_s),
+            _fmt_dur(b.median_duration_s),
+            _delta_pill(a.median_duration_s, b.median_duration_s, False, False),
+            f"P90 A: {_fmt_dur(a.p90_duration_s)} · B: {_fmt_dur(b.p90_duration_s)}",
+        ),
+        _kpi_card(
+            "Median Tokens / Run",
+            _fmt_tok(a.median_tokens),
+            _fmt_tok(b.median_tokens),
+            _delta_pill(a.median_tokens, b.median_tokens, False, False),
+            f"Total A: {_fmt_tok(a.total_tokens)} · B: {_fmt_tok(b.total_tokens)}",
+        ),
+        _kpi_card(
+            "Cache Hit Rate",
+            _fmt_pct(a.cache_hit_rate),
+            _fmt_pct(b.cache_hit_rate),
+            _delta_pill(a.cache_hit_rate, b.cache_hit_rate, True, True),
+            f"Token coverage A: {a.token_count}/{a.run_count} · B: {b.token_count}/{b.run_count}",
+        ),
+    ])
+
+    paired_block = ""
+    if p.paired_count:
+        if p.judged_paired:
+            paired_block = (
+                f'<div class="card section"><h2>Paired Outcome Matrix ({p.judged_paired}/{p.paired_count} judged)</h2>'
+                '<div class="matrix">'
+                f'<div class="cell imp"><strong>{p.improved}</strong>Improved (A✗ → B✓)</div>'
+                f'<div class="cell reg"><strong>{p.regressed}</strong>Regressed (A✓ → B✗)</div>'
+                f'<div class="cell"><strong>{p.both_pass}</strong>Both Pass</div>'
+                f'<div class="cell"><strong>{p.both_fail}</strong>Both Fail</div>'
+                "</div></div>"
+            )
+        else:
+            paired_block = (
+                f'<div class="card section"><h2>Paired Runs</h2>'
+                f'<p class="kpi-sub">Matched {p.paired_count} shared run IDs. Supply external verdicts to view pass/fail transition matrix.</p></div>'
+            )
+
+    malformed_note = ""
+    if a.malformed_lines or b.malformed_lines:
+        malformed_note = f" · Skipped malformed JSONL lines: A={a.malformed_lines}, B={b.malformed_lines}"
+
+    return (
+        "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'/>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
+        f"<title>agent-eval-lab · {_esc(a.label)} vs {_esc(b.label)}</title>"
+        f"<style>{CSS}</style></head><body>"
+        "<header class='hero'><div class='wrap'><div class='hero-top'>"
+        f"<div><h1>agent-eval-lab Comparison Report</h1>"
+        f"<p>A: {_esc(a.label)} ({a.run_count} runs) vs B: {_esc(b.label)} ({b.run_count} runs) · {_esc(comp.generated_at)}</p></div>"
+        "<span class='badge'>Privacy-Safe · Telemetry Only · No Dialogue Content</span>"
+        "</div></div></header>"
+        "<main><div class='wrap'>"
+        f"<section class='grid kpis'>{kpis}</section>"
+        "<section class='grid two'>"
+        f"<div class='card'><h2>Normalized Metric Comparison</h2>{_svg_compare(a, b)}</div>"
+        f"<div class='card'><h2>Token Usage Breakdown</h2>{_svg_tokens(a, b)}</div>"
+        "</section>"
+        f"{paired_block}"
+        f"<section class='card section'><h2>Per-Tool Reliability &amp; Repeats</h2>{_tool_table(a, b)}</section>"
+        f"{_runs_section(comp)}"
+        f"<footer>Generated offline by agent-eval-lab · Zero prompts, messages, commands, or outputs embedded{malformed_note}</footer>"
+        "</div></main></body></html>"
+    )
