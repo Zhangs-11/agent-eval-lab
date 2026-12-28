@@ -153,3 +153,175 @@ def discover_jsonl(target: Path) -> list[tuple[str, Path]]:
         files = sorted(p for p in target.rglob("*.jsonl") if p.is_file())
         return [(p.relative_to(target).with_suffix("").as_posix(), p) for p in files]
     raise FileNotFoundError(f"Input path does not exist: {target}")
+
+
+def parse_trace(path: Path, run_id: str, strict: bool = False) -> RunMetrics:
+    events = turns = malformed = 0
+    min_ts: float | None = None
+    max_ts: float | None = None
+    explicit_dur = 0.0
+    has_explicit_dur = False
+
+    calls: list[dict[str, Any]] = []
+    call_index: dict[str, int] = {}
+    cum_usage: tuple[int, int, int, int, int] | None = None
+    inc_usage = [0, 0, 0, 0, 0]
+    has_inc_usage = False
+
+    def record_call(cid: str | None, tool: str, args: Any, failed: bool) -> None:
+        sig = _sig(tool, args)
+        if cid and cid in call_index:
+            rec = calls[call_index[cid]]
+            rec["failed"] = rec["failed"] or failed
+            if args is not None and not rec["has_args"]:
+                rec["sig"] = sig
+                rec["has_args"] = True
+            return
+        idx = len(calls)
+        calls.append({"tool": tool, "sig": sig, "failed": failed, "has_args": args is not None})
+        if cid:
+            call_index[cid] = idx
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError as exc:
+                if strict:
+                    raise ValueError(f"{run_id}:{lineno}: invalid JSON") from exc
+                malformed += 1
+                continue
+            if not isinstance(obj, dict):
+                malformed += 1
+                continue
+            events += 1
+
+            ts = _parse_ts(obj.get("timestamp") if "timestamp" in obj else obj.get("ts"))
+            if ts is not None:
+                min_ts = ts if min_ts is None else min(min_ts, ts)
+                max_ts = ts if max_ts is None else max(max_ts, ts)
+
+            dms = _num(obj.get("duration_ms"))
+            ds = _num(obj.get("duration_s") if "duration_s" in obj else obj.get("elapsed_seconds"))
+            if dms is not None:
+                explicit_dur += dms / 1000.0
+                has_explicit_dur = True
+            elif ds is not None:
+                explicit_dur += ds
+                has_explicit_dur = True
+
+            etype = str(obj.get("type") or "")
+            if etype == "turn_context":
+                turns += 1
+            elif etype == "response_item":
+                p = obj.get("payload")
+                if isinstance(p, dict):
+                    pt = str(p.get("type") or "")
+                    cid = p.get("call_id") or p.get("id")
+                    if pt in CALL_TYPES:
+                        tool, args = _tool_name_and_args(pt, p)
+                        failed = str(p.get("status", "")).lower() in FAIL_STATUSES
+                        record_call(str(cid) if cid else None, tool, args, failed)
+                    elif pt in OUTPUT_TYPES and cid and str(cid) in call_index:
+                        if _output_failed(p.get("output")) or _output_failed(p):
+                            calls[call_index[str(cid)]]["failed"] = True
+            elif etype == "event_msg":
+                p = obj.get("payload")
+                if isinstance(p, dict):
+                    pt = str(p.get("type") or "")
+                    if pt == "token_count" and isinstance(p.get("info"), dict):
+                        tu = _extract_usage(p["info"].get("total_token_usage"))
+                        lu = _extract_usage(p["info"].get("last_token_usage"))
+                        if tu is not None:
+                            if cum_usage is None or tu[4] >= cum_usage[4]:
+                                cum_usage = tu
+                        elif lu is not None:
+                            _add_usage(inc_usage, lu)
+                            has_inc_usage = True
+                    elif pt == "exec_command_end":
+                        cid = p.get("call_id") or p.get("id")
+                        if cid and str(cid) in call_index and _output_failed(p):
+                            calls[call_index[str(cid)]]["failed"] = True
+            elif etype in ("item.started", "item.updated", "item.completed"):
+                item = obj.get("item")
+                if isinstance(item, dict):
+                    it = str(item.get("type") or "")
+                    if it in EXEC_TOOL_TYPES:
+                        tool, args = _tool_name_and_args(it, item)
+                        ec = _int(item.get("exit_code"))
+                        if ec is not None:
+                            failed = ec != 0
+                        else:
+                            failed = str(item.get("status", "")).lower() in FAIL_STATUSES or bool(item.get("error"))
+                        iid = item.get("id")
+                        record_call(str(iid) if iid else None, tool, args, failed)
+            elif etype in ("turn.completed", "turn.failed"):
+                turns += 1
+                u = _extract_usage(obj.get("usage"))
+                if u is not None:
+                    _add_usage(inc_usage, u)
+                    has_inc_usage = True
+            elif etype in CALL_TYPES:
+                cid = obj.get("call_id") or obj.get("id")
+                tool, args = _tool_name_and_args(etype, obj)
+                failed = str(obj.get("status", "")).lower() in FAIL_STATUSES
+                record_call(str(cid) if cid else None, tool, args, failed)
+            elif etype in OUTPUT_TYPES:
+                cid = obj.get("call_id") or obj.get("id")
+                if cid and str(cid) in call_index and (_output_failed(obj.get("output")) or _output_failed(obj)):
+                    calls[call_index[str(cid)]]["failed"] = True
+            elif "usage" in obj:
+                u = _extract_usage(obj.get("usage"))
+                if u is not None:
+                    _add_usage(inc_usage, u)
+                    has_inc_usage = True
+
+    seen: set[str] = set()
+    prev_sig: str | None = None
+    failures = repeats = consec = 0
+    per_tool: dict[str, ToolCounts] = {}
+    for c in calls:
+        sig = c["sig"]
+        is_rep = sig in seen
+        seen.add(sig)
+        if c["failed"]:
+            failures += 1
+        if is_rep:
+            repeats += 1
+        if prev_sig is not None and sig == prev_sig:
+            consec += 1
+        prev_sig = sig
+        tc = per_tool.setdefault(c["tool"], ToolCounts())
+        tc.calls += 1
+        if c["failed"]:
+            tc.failures += 1
+        if is_rep:
+            tc.repeats += 1
+
+    duration_s: float | None = None
+    if min_ts is not None and max_ts is not None and max_ts >= min_ts:
+        duration_s = max_ts - min_ts
+    elif has_explicit_dur:
+        duration_s = explicit_dur
+
+    usage_final = cum_usage if cum_usage is not None else (tuple(inc_usage) if has_inc_usage else None)
+    return RunMetrics(
+        run_id=run_id,
+        events=events,
+        turns=turns,
+        tool_calls=len(calls),
+        tool_failures=failures,
+        tool_repeats=repeats,
+        consecutive_repeats=consec,
+        duration_s=duration_s,
+        input_tokens=usage_final[0] if usage_final else None,
+        cached_input_tokens=usage_final[1] if usage_final else None,
+        output_tokens=usage_final[2] if usage_final else None,
+        reasoning_output_tokens=usage_final[3] if usage_final else None,
+        total_tokens=usage_final[4] if usage_final else None,
+        per_tool=per_tool,
+        malformed_lines=malformed,
+    )
