@@ -90,3 +90,69 @@ class Comparison:
     paired: PairedSummary
     generated_at: str
     anonymized: bool = False
+
+
+def percentile(values: list[float], p: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = (len(ordered) - 1) * p
+    lo = int(idx)
+    hi = min(lo + 1, len(ordered) - 1)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (idx - lo)
+
+
+def summarize_batch(label: str, runs: list[RunMetrics]) -> BatchSummary:
+    total_tools = sum(r.tool_calls for r in runs)
+    failed_tools = sum(r.tool_failures for r in runs)
+    repeat_tools = sum(r.tool_repeats for r in runs)
+    consec_repeats = sum(r.consecutive_repeats for r in runs)
+    durs = [r.duration_s for r in runs if r.duration_s is not None]
+    tok_runs = [r for r in runs if r.total_tokens is not None]
+    toks = [float(r.total_tokens) for r in tok_runs if r.total_tokens is not None]
+    total_tokens = sum(r.total_tokens or 0 for r in tok_runs)
+    total_input = sum(r.input_tokens or 0 for r in tok_runs)
+    total_cached = sum(r.cached_input_tokens or 0 for r in tok_runs)
+    total_output = sum(r.output_tokens or 0 for r in tok_runs)
+    total_reasoning = sum(r.reasoning_output_tokens or 0 for r in tok_runs)
+    judged = [r for r in runs if r.verdict is not None]
+    passed = sum(1 for r in judged if r.verdict is True)
+
+    merged_tools: dict[str, ToolCounts] = {}
+    for run in runs:
+        for name, tc in run.per_tool.items():
+            agg = merged_tools.setdefault(name, ToolCounts())
+            agg.calls += tc.calls
+            agg.failures += tc.failures
+            agg.repeats += tc.repeats
+
+    return BatchSummary(
+        label=label,
+        runs=runs,
+        run_count=len(runs),
+        total_tools=total_tools,
+        failed_tools=failed_tools,
+        repeat_tools=repeat_tools,
+        consecutive_repeats=consec_repeats,
+        tool_fail_rate=(failed_tools / total_tools) if total_tools else None,
+        repeat_rate=(repeat_tools / total_tools) if total_tools else None,
+        mean_duration_s=(sum(durs) / len(durs)) if durs else None,
+        median_duration_s=percentile(durs, 0.5),
+        p90_duration_s=percentile(durs, 0.9),
+        duration_count=len(durs),
+        total_tokens=total_tokens,
+        total_input=total_input,
+        total_cached=total_cached,
+        total_output=total_output,
+        total_reasoning=total_reasoning,
+        mean_tokens=(sum(toks) / len(toks)) if toks else None,
+        median_tokens=percentile(toks, 0.5),
+        p90_tokens=percentile(toks, 0.9),
+        token_count=len(toks),
+        cache_hit_rate=(total_cached / total_input) if total_input else None,
+        judged_runs=len(judged),
+        passed_runs=passed,
+        completion_rate=(passed / len(judged)) if judged else None,
+        malformed_lines=sum(r.malformed_lines for r in runs),
+        per_tool=merged_tools,
+    )
