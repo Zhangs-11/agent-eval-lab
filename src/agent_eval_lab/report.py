@@ -98,3 +98,72 @@ def _kpi_card(title: str, va: str, vb: str, pill: str, sub: str) -> str:
         f'<div class="kpi-base">A: {_esc(va)}</div>'
         f'<div class="kpi-sub">{_esc(sub)}</div></div>'
     )
+
+
+def _svg_compare(a: BatchSummary, b: BatchSummary) -> str:
+    rows = [
+        ("Completion", a.completion_rate, b.completion_rate, _fmt_pct),
+        ("Tool Fail %", a.tool_fail_rate, b.tool_fail_rate, _fmt_pct),
+        ("Repeat %", a.repeat_rate, b.repeat_rate, _fmt_pct),
+        ("Median Dur", a.median_duration_s, b.median_duration_s, _fmt_dur),
+        ("Median Tok", a.median_tokens, b.median_tokens, _fmt_tok),
+    ]
+    parts = [
+        '<svg viewBox="0 0 560 220" width="100%" role="img" aria-label="Metric Comparison">',
+        f'<rect x="115" y="4" width="10" height="10" rx="2" fill="#64748b"/>'
+        f'<text x="130" y="13" font-size="11" fill="#475569">{_esc(a.label[:18])}</text>'
+        f'<rect x="265" y="4" width="10" height="10" rx="2" fill="#2563eb"/>'
+        f'<text x="280" y="13" font-size="11" fill="#1e3a8a">{_esc(b.label[:18])}</text>',
+    ]
+    for i, (name, va, vb, fmt) in enumerate(rows):
+        y = 28 + i * 38
+        scale = max(va or 0.0, vb or 0.0, 1e-9)
+        wa = (va / scale) * 320.0 if va is not None else 0.0
+        wb = (vb / scale) * 320.0 if vb is not None else 0.0
+        parts.append(f'<text x="4" y="{y + 16}" font-size="12" fill="#334155" font-weight="600">{_esc(name)}</text>')
+        parts.append(f'<rect x="115" y="{y}" width="320" height="11" rx="3" fill="#f1f5f9"/>')
+        parts.append(f'<rect x="115" y="{y}" width="{wa:.1f}" height="11" rx="3" fill="#64748b"/>')
+        parts.append(f'<rect x="115" y="{y + 14}" width="320" height="11" rx="3" fill="#f1f5f9"/>')
+        parts.append(f'<rect x="115" y="{y + 14}" width="{wb:.1f}" height="11" rx="3" fill="#2563eb"/>')
+        parts.append(f'<text x="444" y="{y + 10}" font-size="11" fill="#64748b">{_esc(fmt(va))}</text>')
+        parts.append(f'<text x="444" y="{y + 24}" font-size="11" fill="#1d4ed8" font-weight="600">{_esc(fmt(vb))}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _svg_tokens(a: BatchSummary, b: BatchSummary) -> str:
+    segs = [
+        ("Cached In", "#0ea5e9"),
+        ("Uncached In", "#3b82f6"),
+        ("Reasoning Out", "#8b5cf6"),
+        ("Other Out", "#10b981"),
+    ]
+
+    def split(s: BatchSummary) -> list[int]:
+        cached = max(0, min(s.total_cached, s.total_input))
+        uncached = max(0, s.total_input - cached)
+        reas = max(0, min(s.total_reasoning, s.total_output))
+        other = max(0, s.total_output - reas)
+        return [cached, uncached, reas, other]
+
+    va, vb = split(a), split(b)
+    scale = max(sum(va), sum(vb), 1)
+    parts = ['<svg viewBox="0 0 560 165" width="100%" role="img" aria-label="Token Breakdown">']
+    for row_idx, (summary, vals) in enumerate(((a, va), (b, vb))):
+        y = 24 + row_idx * 52
+        parts.append(f'<text x="4" y="{y + 17}" font-size="12" fill="#334155" font-weight="600">{_esc(summary.label[:14])}</text>')
+        parts.append(f'<rect x="115" y="{y}" width="350" height="24" rx="5" fill="#f1f5f9"/>')
+        x = 115.0
+        for val, (_, color) in zip(vals, segs):
+            w = (val / scale) * 350.0
+            if w > 0.4:
+                parts.append(f'<rect x="{x:.1f}" y="{y}" width="{w:.1f}" height="24" fill="{color}"/>')
+                x += w
+        parts.append(f'<text x="474" y="{y + 17}" font-size="12" fill="#0f172a" font-weight="600">{_esc(_fmt_tok(summary.total_tokens))}</text>')
+    lx = 16
+    for name, color in segs:
+        parts.append(f'<rect x="{lx}" y="136" width="10" height="10" rx="2" fill="{color}"/>')
+        parts.append(f'<text x="{lx + 15}" y="145" font-size="11" fill="#475569">{_esc(name)}</text>')
+        lx += 132
+    parts.append("</svg>")
+    return "".join(parts)
