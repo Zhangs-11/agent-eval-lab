@@ -220,3 +220,71 @@ def compare_batches(
         generated_at=now,
         anonymized=anonymize,
     )
+
+
+def _batch_dict(s: BatchSummary) -> dict[str, Any]:
+    return {
+        "label": s.label,
+        "run_count": s.run_count,
+        "total_tools": s.total_tools,
+        "failed_tools": s.failed_tools,
+        "tool_fail_rate": s.tool_fail_rate,
+        "repeat_tools": s.repeat_tools,
+        "repeat_rate": s.repeat_rate,
+        "consecutive_repeats": s.consecutive_repeats,
+        "duration_count": s.duration_count,
+        "mean_duration_s": s.mean_duration_s,
+        "median_duration_s": s.median_duration_s,
+        "p90_duration_s": s.p90_duration_s,
+        "token_count": s.token_count,
+        "total_tokens": s.total_tokens,
+        "total_input": s.total_input,
+        "total_cached": s.total_cached,
+        "total_output": s.total_output,
+        "total_reasoning": s.total_reasoning,
+        "mean_tokens": s.mean_tokens,
+        "median_tokens": s.median_tokens,
+        "p90_tokens": s.p90_tokens,
+        "cache_hit_rate": s.cache_hit_rate,
+        "judged_runs": s.judged_runs,
+        "passed_runs": s.passed_runs,
+        "completion_rate": s.completion_rate,
+        "malformed_lines": s.malformed_lines,
+        "per_tool": {
+            k: {"calls": v.calls, "failures": v.failures, "repeats": v.repeats}
+            for k, v in sorted(s.per_tool.items())
+        },
+        "runs": [
+            {
+                "run_id": r.run_id,
+                "events": r.events,
+                "turns": r.turns,
+                "tool_calls": r.tool_calls,
+                "tool_failures": r.tool_failures,
+                "tool_repeats": r.tool_repeats,
+                "consecutive_repeats": r.consecutive_repeats,
+                "duration_s": r.duration_s,
+                "total_tokens": r.total_tokens,
+                "verdict": r.verdict,
+            }
+            for r in s.runs
+        ],
+    }
+
+
+def comparison_to_dict(comp: Comparison) -> dict[str, Any]:
+    return {
+        "generated_at": comp.generated_at,
+        "anonymized": comp.anonymized,
+        "privacy": "telemetry_only_no_dialogue",
+        "batch_a": _batch_dict(comp.a),
+        "batch_b": _batch_dict(comp.b),
+        "paired": {
+            "paired_count": comp.paired.paired_count,
+            "judged_paired": comp.paired.judged_paired,
+            "both_pass": comp.paired.both_pass,
+            "both_fail": comp.paired.both_fail,
+            "improved": comp.paired.improved,
+            "regressed": comp.paired.regressed,
+        },
+    }
