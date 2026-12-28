@@ -167,3 +167,71 @@ def _svg_tokens(a: BatchSummary, b: BatchSummary) -> str:
         lx += 132
     parts.append("</svg>")
     return "".join(parts)
+
+
+def _tool_table(a: BatchSummary, b: BatchSummary) -> str:
+    tools = sorted(
+        set(a.per_tool) | set(b.per_tool),
+        key=lambda t: (a.per_tool.get(t, ToolCounts()).calls + b.per_tool.get(t, ToolCounts()).calls),
+        reverse=True,
+    )
+    if not tools:
+        return '<p class="kpi-sub">No tool calls recorded in either batch.</p>'
+    body = []
+    for name in tools:
+        ta = a.per_tool.get(name, ToolCounts())
+        tb = b.per_tool.get(name, ToolCounts())
+        body.append(
+            f"<tr><td>{_esc(name)}</td><td>{ta.calls}</td><td>{_fmt_pct(ta.fail_rate)}</td>"
+            f"<td>{_fmt_pct(ta.repeat_rate)}</td><td>{tb.calls}</td><td>{_fmt_pct(tb.fail_rate)}</td>"
+            f"<td>{_fmt_pct(tb.repeat_rate)}</td><td>{_delta_pill(ta.fail_rate, tb.fail_rate, False, True)}</td></tr>"
+        )
+    return (
+        '<div class="tbl-wrap"><table><thead><tr>'
+        f"<th>Tool</th><th>{_esc(a.label)} Calls</th><th>A Fail %</th><th>A Repeat %</th>"
+        f"<th>{_esc(b.label)} Calls</th><th>B Fail %</th><th>B Repeat %</th><th>Fail Δ</th>"
+        f"</tr></thead><tbody>{''.join(body)}</tbody></table></div>"
+    )
+
+
+def _verdict_tag(v: bool | None) -> str:
+    if v is True:
+        return '<span class="pill good">PASS</span>'
+    if v is False:
+        return '<span class="pill bad">FAIL</span>'
+    return '<span class="pill neu">-</span>'
+
+
+def _runs_section(comp: Comparison) -> str:
+    if comp.paired.rows:
+        rows = []
+        for rid, ra, rb in comp.paired.rows:
+            rows.append(
+                f"<tr><td>{_esc(rid)}</td><td>{_verdict_tag(ra.verdict)} → {_verdict_tag(rb.verdict)}</td>"
+                f"<td>{ra.tool_calls} / {rb.tool_calls}</td><td>{ra.tool_failures} / {rb.tool_failures}</td>"
+                f"<td>{ra.tool_repeats} / {rb.tool_repeats}</td>"
+                f"<td>{_fmt_dur(ra.duration_s)} / {_fmt_dur(rb.duration_s)}</td>"
+                f"<td>{_fmt_tok(ra.total_tokens)} / {_fmt_tok(rb.total_tokens)}</td></tr>"
+            )
+        return (
+            '<div class="card section"><h2>Paired Run Breakdown (A / B)</h2>'
+            '<div class="tbl-wrap"><table><thead><tr>'
+            "<th>Run ID</th><th>Verdict</th><th>Tools</th><th>Failures</th>"
+            "<th>Repeats</th><th>Duration</th><th>Tokens</th>"
+            f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div></div>"
+        )
+    rows = []
+    for batch_tag, summary in (("A", comp.a), ("B", comp.b)):
+        for r in summary.runs:
+            rows.append(
+                f"<tr><td>{_esc(batch_tag)}</td><td>{_esc(r.run_id)}</td><td>{_verdict_tag(r.verdict)}</td>"
+                f"<td>{r.tool_calls}</td><td>{r.tool_failures}</td><td>{r.tool_repeats} ({r.consecutive_repeats})</td>"
+                f"<td>{_fmt_dur(r.duration_s)}</td><td>{_fmt_tok(r.total_tokens)}</td></tr>"
+            )
+    return (
+        '<div class="card section"><h2>Run Telemetry Summary</h2>'
+        '<div class="tbl-wrap"><table><thead><tr>'
+        "<th>Batch</th><th>Run ID</th><th>Verdict</th><th>Tools</th><th>Failures</th>"
+        "<th>Repeats (Consec)</th><th>Duration</th><th>Tokens</th>"
+        f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div></div>"
+    )
