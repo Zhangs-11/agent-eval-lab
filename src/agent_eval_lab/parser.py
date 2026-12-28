@@ -105,3 +105,51 @@ def _output_failed(output: Any) -> bool:
             return int(match.group(1)) != 0
         return bool(ERR_RE.search(s))
     return False
+
+
+def _extract_usage(obj: Any) -> tuple[int, int, int, int, int] | None:
+    if not isinstance(obj, dict):
+        return None
+    inp = _int(obj.get("input_tokens"))
+    out = _int(obj.get("output_tokens"))
+    tot = _int(obj.get("total_tokens"))
+    if inp is None and out is None and tot is None:
+        return None
+    inp_v = inp or 0
+    out_v = out or 0
+    in_det = obj.get("input_tokens_details") if isinstance(obj.get("input_tokens_details"), dict) else {}
+    out_det = obj.get("output_tokens_details") if isinstance(obj.get("output_tokens_details"), dict) else {}
+    cached = _int(obj.get("cached_input_tokens"))
+    if cached is None:
+        cached = _int(in_det.get("cached_tokens")) or 0
+    reas = _int(obj.get("reasoning_output_tokens"))
+    if reas is None:
+        reas = _int(out_det.get("reasoning_tokens")) or 0
+    tot_v = tot if tot is not None else (inp_v + out_v)
+    return (inp_v, cached, out_v, reas, tot_v)
+
+
+def _add_usage(base: list[int], delta: tuple[int, int, int, int, int]) -> None:
+    for i in range(5):
+        base[i] += delta[i]
+
+
+def _tool_name_and_args(kind: str, item: dict[str, Any]) -> tuple[str, Any]:
+    if kind == "mcp_tool_call":
+        srv = item.get("server") or "mcp"
+        tool = item.get("tool") or item.get("name") or "call"
+        return f"mcp:{srv}/{tool}", item.get("arguments")
+    name = str(item.get("name") or kind)
+    for key in ("arguments", "input", "command", "action", "changes", "query"):
+        if key in item and item[key] is not None:
+            return name, item[key]
+    return name, None
+
+
+def discover_jsonl(target: Path) -> list[tuple[str, Path]]:
+    if target.is_file():
+        return [(target.stem, target)]
+    if target.is_dir():
+        files = sorted(p for p in target.rglob("*.jsonl") if p.is_file())
+        return [(p.relative_to(target).with_suffix("").as_posix(), p) for p in files]
+    raise FileNotFoundError(f"Input path does not exist: {target}")
