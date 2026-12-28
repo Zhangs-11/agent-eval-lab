@@ -1,5 +1,9 @@
 # agent-eval-lab
 
+[简体中文](README.md) | [English](README.en.md)
+
+[![CI](https://github.com/Zhangs-11/agent-eval-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/Zhangs-11/agent-eval-lab/actions/workflows/ci.yml)
+
 纯 Python 标准库离线评测对比工具，用于批量对比两批真实 Codex JSONL 运行轨迹的工具失败率、重复调用、耗时、Token 消耗与外部判定完成率，并生成自包含、不含任何对话内容的 HTML 对比报告。
 
 ## 核心能力
