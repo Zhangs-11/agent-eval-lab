@@ -156,3 +156,67 @@ def summarize_batch(label: str, runs: list[RunMetrics]) -> BatchSummary:
         malformed_lines=sum(r.malformed_lines for r in runs),
         per_tool=merged_tools,
     )
+
+
+def compare_batches(
+    label_a: str,
+    runs_a: list[RunMetrics],
+    label_b: str,
+    runs_b: list[RunMetrics],
+    anonymize: bool = False,
+) -> Comparison:
+    map_a = {r.run_id: r for r in runs_a}
+    map_b = {r.run_id: r for r in runs_b}
+    common_raw = sorted(set(map_a) & set(map_b))
+
+    if anonymize:
+        id_map_a: dict[str, str] = {}
+        id_map_b: dict[str, str] = {}
+        for i, rid in enumerate(common_raw, 1):
+            alias = f"pair-{i:03d}"
+            id_map_a[rid] = alias
+            id_map_b[rid] = alias
+        for i, rid in enumerate(sorted(set(map_a) - set(common_raw)), 1):
+            id_map_a[rid] = f"a-{i:03d}"
+        for i, rid in enumerate(sorted(set(map_b) - set(common_raw)), 1):
+            id_map_b[rid] = f"b-{i:03d}"
+        runs_a = [replace(r, run_id=id_map_a[r.run_id]) for r in runs_a]
+        runs_b = [replace(r, run_id=id_map_b[r.run_id]) for r in runs_b]
+        map_a = {r.run_id: r for r in runs_a}
+        map_b = {r.run_id: r for r in runs_b}
+        common = sorted(set(map_a) & set(map_b))
+    else:
+        common = common_raw
+
+    rows: list[tuple[str, RunMetrics, RunMetrics]] = []
+    both_pass = both_fail = improved = regressed = judged_paired = 0
+    for rid in common:
+        ra, rb = map_a[rid], map_b[rid]
+        rows.append((rid, ra, rb))
+        if ra.verdict is not None and rb.verdict is not None:
+            judged_paired += 1
+            if ra.verdict and rb.verdict:
+                both_pass += 1
+            elif not ra.verdict and not rb.verdict:
+                both_fail += 1
+            elif not ra.verdict and rb.verdict:
+                improved += 1
+            else:
+                regressed += 1
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return Comparison(
+        a=summarize_batch(label_a, runs_a),
+        b=summarize_batch(label_b, runs_b),
+        paired=PairedSummary(
+            paired_count=len(rows),
+            judged_paired=judged_paired,
+            both_pass=both_pass,
+            both_fail=both_fail,
+            improved=improved,
+            regressed=regressed,
+            rows=rows,
+        ),
+        generated_at=now,
+        anonymized=anonymize,
+    )
