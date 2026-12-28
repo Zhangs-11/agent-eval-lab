@@ -325,3 +325,99 @@ def parse_trace(path: Path, run_id: str, strict: bool = False) -> RunMetrics:
         per_tool=per_tool,
         malformed_lines=malformed,
     )
+
+
+def _parse_verdict_value(val: Any) -> bool | None:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val) if val in (0, 1) else None
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in PASS_VALUES:
+            return True
+        if s in FAIL_VALUES:
+            return False
+    return None
+
+
+def _pick_ci(record: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    lowered = {str(k).strip().lower(): v for k, v in record.items()}
+    for key in keys:
+        if key in lowered and lowered[key] not in (None, ""):
+            return lowered[key]
+    return None
+
+
+def _store_verdict(target: dict[str, bool], raw_id: str, passed: bool) -> None:
+    clean = raw_id.strip().replace("\\", "/")
+    if not clean:
+        return
+    target[clean] = passed
+    if clean.endswith(".jsonl"):
+        target[clean[:-6]] = passed
+
+
+def load_verdicts(path: Path, batch_filter: set[str] | None = None) -> dict[str, bool]:
+    suffix = path.suffix.lower()
+    records: list[dict[str, Any]] = []
+    verdicts: dict[str, bool] = {}
+
+    if suffix in (".csv", ".tsv"):
+        delim = "\t" if suffix == ".tsv" else ","
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            records = list(csv.DictReader(fh, delimiter=delim))
+    elif suffix == ".jsonl":
+        with path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                s = line.strip()
+                if s:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        records.append(obj)
+    else:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            records = [x for x in data if isinstance(x, dict)]
+        elif isinstance(data, dict):
+            for wrap in ("results", "verdicts", "runs"):
+                if isinstance(data.get(wrap), list):
+                    records = [x for x in data[wrap] if isinstance(x, dict)]
+                    break
+            else:
+                for k, v in data.items():
+                    if isinstance(v, dict):
+                        rec = dict(v)
+                        rec.setdefault("run_id", k)
+                        records.append(rec)
+                    else:
+                        parsed = _parse_verdict_value(v)
+                        if parsed is not None:
+                            _store_verdict(verdicts, str(k), parsed)
+
+    allowed = {b.strip().lower() for b in batch_filter} if batch_filter else None
+    for rec in records:
+        if allowed is not None:
+            bval = _pick_ci(rec, BATCH_KEYS)
+            if bval is None or str(bval).strip().lower() not in allowed:
+                continue
+        rid = _pick_ci(rec, ID_KEYS)
+        raw_v = _pick_ci(rec, VERDICT_KEYS)
+        if rid is None or raw_v is None:
+            continue
+        parsed = _parse_verdict_value(raw_v)
+        if parsed is not None:
+            _store_verdict(verdicts, str(rid), parsed)
+    return verdicts
+
+
+def apply_verdicts(runs: list[RunMetrics], verdicts: dict[str, bool]) -> int:
+    matched = 0
+    for run in runs:
+        stem = Path(run.run_id).name
+        for candidate in (run.run_id, f"{run.run_id}.jsonl", stem, f"{stem}.jsonl"):
+            if candidate in verdicts:
+                run.verdict = verdicts[candidate]
+                matched += 1
+                break
+    return matched
